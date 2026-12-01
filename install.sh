@@ -26,6 +26,19 @@ sudo apt-get update
 sudo apt-get install -y python3 python3-venv python3-opencv python3-numpy python3-psutil \
   libgl1 v4l-utils gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good
 
+if [[ "$(uname -m)" == aarch64 ]] && command -v modprobe >/dev/null 2>&1; then
+  echo "Loading the USB Video Class driver for USB webcams..."
+  if ! sudo modprobe uvcvideo; then
+    echo "Warning: uvcvideo could not load. Check that the running Jetson kernel has its matching modules installed." >&2
+  fi
+  if command -v udevadm >/dev/null 2>&1; then
+    sudo udevadm settle --timeout=10 || true
+  fi
+  if ! compgen -G '/dev/video*' >/dev/null; then
+    echo "Warning: no /dev/video* device exists. Unplug and reconnect the webcam, then run ./run.sh --camera-info." >&2
+  fi
+fi
+
 python3 -m venv --system-site-packages .venv
 .venv/bin/python - <<'PY'
 import cv2

@@ -320,6 +320,16 @@ def camera_info(requested: str | None) -> int:
     candidates = camera_candidates(requested)
     print("Video devices:", ", ".join(map(str, candidates)) or "none")
     if platform.system() == "Linux":
+        print("Kernel:", platform.release())
+        for title, command_line in (("USB driver tree", ["lsusb", "-t"]),
+                                    ("UVC module", ["modinfo", "-n", "uvcvideo"])):
+            if shutil.which(command_line[0]):
+                try:
+                    command = subprocess.run(command_line, capture_output=True, text=True,
+                                             timeout=10, check=False)
+                    print(title + ":\n" + (command.stdout or command.stderr).strip()[:4000])
+                except subprocess.TimeoutExpired:
+                    print(title + ": timed out")
         import grp
         try:
             in_video_group = grp.getgrnam("video").gr_gid in os.getgroups()
@@ -337,6 +347,8 @@ def camera_info(requested: str | None) -> int:
                 print((command.stdout or command.stderr).strip()[:4000])
         else:
             print("v4l2-ctl is missing; rerun ./install.sh to install v4l-utils")
+        if not candidates:
+            print("Try: sudo modprobe uvcvideo; unplug and reconnect the webcam; then run ./run.sh --camera-info again")
     try:
         capture, device = open_camera(requested, verbose=True)
         print(f"SUCCESS: reading frames from {device}; {capture.get(cv2.CAP_PROP_FRAME_WIDTH):.0f}x"

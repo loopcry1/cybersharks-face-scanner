@@ -68,4 +68,5 @@ The application does not upload credentials, photos, or biometric data. `.gitign
 - Windows development machine, Python 3.14 / OpenCV 4.14: both pinned models loaded and YuNet processed a blank frame.
 - A temporary public OpenCV sample image produced one detected face; SFace generated a 128-value embedding, local enrollment matched the same face, and deletion removed the entry. The sample image was not committed.
 - A 1280×720 interface frame with recognized-face overlay was rendered and visually inspected.
+- Camera discovery was exercised on the development machine; no working USB webcam was connected, and the app returned its camera diagnostic cleanly.
 - `install.sh` and `run.sh` passed Bash syntax checking. Jetson's `apt` packages, USB webcam, display, `tegrastats`, CUDA fallback, and live FPS require physical testing on the target device.

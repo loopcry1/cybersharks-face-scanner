@@ -23,7 +23,8 @@ fi
 
 echo "Installing OpenCV and Python dependencies from Ubuntu packages..."
 sudo apt-get update
-sudo apt-get install -y python3 python3-venv python3-opencv python3-numpy python3-psutil libgl1
+sudo apt-get install -y python3 python3-venv python3-opencv python3-numpy python3-psutil \
+  libgl1 v4l-utils gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good
 
 python3 -m venv --system-site-packages .venv
 .venv/bin/python - <<'PY'

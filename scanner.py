@@ -205,36 +205,147 @@ class FaceEngine:
             return self.analyze(image)
 
 
-def camera_candidates(requested: int | None) -> list[int]:
+def camera_candidates(requested: str | None) -> list[int | str]:
     if requested is not None:
-        return [requested]
-    if platform.system() == "Linux":
-        detected = sorted((int(m.group(1)) for path in Path("/dev").glob("video*")
-                           if (m := re.fullmatch(r"video(\d+)", path.name))))
-        return detected or list(range(6))
-    return list(range(6))
+        return [int(requested) if requested.isdecimal() else requested]
+    if platform.system() != "Linux":
+        return list(range(6))
+    # Stable USB names first; some webcams also expose a metadata-only video node.
+    preferred = sorted(Path("/dev/v4l/by-id").glob("*video-index0"))
+    nodes = sorted((path for path in Path("/dev").glob("video*")
+                    if re.fullmatch(r"video\d+", path.name)),
+                   key=lambda path: int(path.name[5:]))
+    candidates: list[int | str] = []
+    seen: set[Path] = set()
+    for path in preferred + nodes:
+        resolved = path.resolve()
+        if resolved not in seen:
+            candidates.append(str(path))
+            seen.add(resolved)
+    return candidates
 
 
-def open_camera(requested: int | None) -> tuple[cv2.VideoCapture, int]:
+def _capture_profiles() -> list[tuple[str, str | None, int | None, int | None]]:
+    # Do not force MJPEG before testing the camera's own default mode.
+    return [("default", None, None, None),
+            ("YUYV 640x480", "YUYV", 640, 480),
+            ("MJPG 640x480", "MJPG", 640, 480),
+            ("YUYV 1280x720", "YUYV", 1280, 720),
+            ("MJPG 1280x720", "MJPG", 1280, 720)]
+
+
+def _has_frames(capture: cv2.VideoCapture) -> bool:
+    for _ in range(10):
+        ok, frame = capture.read()
+        if ok and frame is not None and frame.size:
+            return True
+    return False
+
+
+def _gstreamer_available() -> bool:
+    try:
+        return cv2.videoio_registry.hasBackend(cv2.CAP_GSTREAMER)
+    except (AttributeError, cv2.error):
+        return False
+
+
+def _gstreamer_pipelines(device: str) -> list[tuple[str, str]]:
+    sink = "videoconvert ! video/x-raw,format=BGR ! appsink drop=true max-buffers=1 sync=false"
+    return [("GStreamer raw", f"v4l2src device={device} ! {sink}"),
+            ("GStreamer MJPEG", f"v4l2src device={device} ! image/jpeg ! jpegdec ! {sink}")]
+
+
+def open_camera(requested: str | None, verbose: bool = False) -> tuple[cv2.VideoCapture, int | str]:
     candidates = camera_candidates(requested)
-    for index in candidates:
+    if not candidates:
+        raise RuntimeError("No /dev/video* device exists. lsusb shows USB enumeration, not a video stream. "
+                           "Check that the webcam is UVC-compatible and the uvcvideo driver created a V4L2 node. "
+                           "Run ./run.sh --camera-info for diagnostics.")
+    attempts: list[str] = []
+    for device in candidates:
+        if platform.system() == "Linux" and isinstance(device, str):
+            if not os.access(device, os.R_OK | os.W_OK):
+                attempts.append(f"{device}: no read/write permission")
+                continue
         backends = [cv2.CAP_V4L2, cv2.CAP_ANY] if platform.system() == "Linux" else [cv2.CAP_ANY]
         for backend in backends:
-            capture = cv2.VideoCapture(index, backend)
-            if not capture.isOpened():
-                capture.release()
-                continue
-            capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-            capture.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-            capture.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-            capture.set(cv2.CAP_PROP_FPS, 30)
-            for _ in range(5):
-                ok, frame = capture.read()
-                if ok and frame is not None and frame.size:
-                    return capture, index
-            capture.release()
-    raise RuntimeError(f"No working USB webcam found (tried camera indexes {candidates}). "
-                       "Check its connection, permissions and whether another app is using it.")
+            for label, fourcc, width, height in _capture_profiles():
+                if verbose:
+                    print(f"Trying {device}: {label}, backend {backend}", flush=True)
+                capture = None
+                try:
+                    capture = cv2.VideoCapture(device, backend)
+                    if capture.isOpened():
+                        if fourcc is not None:
+                            capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*fourcc))
+                            capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+                            capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+                            capture.set(cv2.CAP_PROP_FPS, 30)
+                        if _has_frames(capture):
+                            working = capture
+                            capture = None
+                            return working, device
+                except cv2.error:
+                    pass
+                finally:
+                    if capture is not None:
+                        capture.release()
+                attempts.append(f"{device}: {label} backend {backend} failed")
+        if platform.system() == "Linux" and isinstance(device, str) and _gstreamer_available():
+            for label, pipeline in _gstreamer_pipelines(device):
+                if verbose:
+                    print(f"Trying {device}: {label}", flush=True)
+                capture = None
+                try:
+                    capture = cv2.VideoCapture(pipeline, cv2.CAP_GSTREAMER)
+                    if capture.isOpened() and _has_frames(capture):
+                        working = capture
+                        capture = None
+                        return working, device
+                except cv2.error:
+                    pass
+                finally:
+                    if capture is not None:
+                        capture.release()
+                attempts.append(f"{device}: {label} failed")
+    permission = any("permission" in item for item in attempts)
+    hint = ("Grant your user video-device access (usually group 'video'), then log out and back in. "
+            if permission else "Check supported formats with v4l2-ctl, and whether another app owns the camera. ")
+    raise RuntimeError(f"Could not read frames from {', '.join(map(str, candidates))}. {hint}"
+                       "Run ./run.sh --camera-info for diagnostics.")
+
+
+def camera_info(requested: str | None) -> int:
+    print("OpenCV:", cv2.__version__, "GStreamer:", _gstreamer_available())
+    candidates = camera_candidates(requested)
+    print("Video devices:", ", ".join(map(str, candidates)) or "none")
+    if platform.system() == "Linux":
+        import grp
+        try:
+            in_video_group = grp.getgrnam("video").gr_gid in os.getgroups()
+        except KeyError:
+            in_video_group = False
+        print("video group:", "yes" if in_video_group else "no")
+        if shutil.which("v4l2-ctl"):
+            command = subprocess.run(["v4l2-ctl", "--list-devices"], capture_output=True,
+                                     text=True, timeout=10, check=False)
+            print("v4l2-ctl --list-devices:\n", (command.stdout or command.stderr).strip())
+            for device in candidates:
+                print(f"{device}: readable={os.access(device, os.R_OK)} writable={os.access(device, os.W_OK)}")
+                command = subprocess.run(["v4l2-ctl", "-d", str(device), "--list-formats-ext"],
+                                         capture_output=True, text=True, timeout=10, check=False)
+                print((command.stdout or command.stderr).strip()[:4000])
+        else:
+            print("v4l2-ctl is missing; rerun ./install.sh to install v4l-utils")
+    try:
+        capture, device = open_camera(requested, verbose=True)
+        print(f"SUCCESS: reading frames from {device}; {capture.get(cv2.CAP_PROP_FRAME_WIDTH):.0f}x"
+              f"{capture.get(cv2.CAP_PROP_FRAME_HEIGHT):.0f}")
+        capture.release()
+        return 0
+    except RuntimeError as error:
+        print(f"FAILED: {error}")
+        return 1
 
 
 def put(canvas: np.ndarray, label: str, x: int, y: int, scale: float = 0.65,
@@ -271,7 +382,7 @@ def draw_box(canvas: np.ndarray, face: np.ndarray, name: str | None, score: floa
 
 
 def render(frame: np.ndarray, results: list[tuple[np.ndarray, str | None, float]],
-           fps: float, cpu: float, gpu: int | None, backend: str, camera_index: int,
+           fps: float, cpu: float, gpu: int | None, backend: str, camera_index: int | str,
            enrolled_count: int, phase: str, typed_name: str, notice: str,
            notice_until: float) -> np.ndarray:
     now = time.monotonic()
@@ -308,7 +419,7 @@ def render(frame: np.ndarray, results: list[tuple[np.ndarray, str | None, float]
     metrics = [("FACES", str(len(results))), ("ENROLLED", str(enrolled_count)),
                ("FPS", f"{fps:.1f}"), ("CPU", f"{cpu:.0f}%"),
                ("GPU", f"{gpu}%" if gpu is not None else "N/A"),
-               ("INFERENCE", backend), ("CAMERA", str(camera_index))]
+               ("INFERENCE", backend), ("CAMERA", Path(str(camera_index)).name[:16])]
     for row, (label, value) in enumerate(metrics):
         y = 307 + row * 39
         put(canvas, label, panel_x + 18, y, 0.45, MUTED)
@@ -443,7 +554,8 @@ def self_test() -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Offline CyberSharks face scanner")
-    parser.add_argument("--camera", type=int, help="Use this camera index instead of auto detection")
+    parser.add_argument("--camera", help="Use a camera index or /dev/videoX path")
+    parser.add_argument("--camera-info", action="store_true", help="Print device formats and probe capture modes")
     parser.add_argument("--windowed", action="store_true", help="Start in a resizable window")
     parser.add_argument("--cpu", action="store_true", help="Force CPU inference")
     parser.add_argument("--no-mirror", dest="mirror", action="store_false", help="Do not mirror webcam view")
@@ -457,6 +569,8 @@ def main() -> int:
         if args.self_test:
             self_test()
             return 0
+        if args.camera_info:
+            return camera_info(args.camera)
         store = EnrollmentStore(args.data_dir)
         if args.list:
             print("\n".join(sorted(store.people)) if store.people else "No enrolled participants")

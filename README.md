@@ -1,0 +1,71 @@
+# CyberSharks Face Scanner
+
+An offline, full-screen face-scanning demo for a USB webcam on the NVIDIA Jetson Orin Nano Super. Python and OpenCV run [YuNet](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet) face detection and [SFace](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_recognition_sface) recognition locally. The two ONNX model files are included in `models/`. No network, external API, or cloud account is used at runtime.
+
+**This is a demonstration, not an access-control system.** “ACCESS GRANTED” is only an on-screen animation. Recognition can make mistakes, and no physical access decision should depend on it.
+
+## Target and install
+
+Target: Jetson Orin Nano Super, JetPack 7.2.1 / Jetson Linux R39.2.1, Ubuntu 24.04 ARM64, Ubuntu desktop session, and a UVC-compatible USB webcam. NVIDIA's [Orin Nano setup guide](https://docs.nvidia.com/jetson/orin-nano-devkit/user-guide/quick_start.html) identifies this JetPack and BSP combination. Installation needs internet access for Ubuntu packages; operation thereafter is offline.
+
+```bash
+./install.sh
+./run.sh
+```
+
+`install.sh` installs `python3-opencv`, `python3-numpy`, `python3-psutil`, and Python's venv from Ubuntu packages. It creates `.venv` with access to those system packages, checks the required OpenCV APIs, and runs a CPU model self-test. This avoids replacing Jetson's OpenCV build with a generic pip wheel. The app detects a usable camera by trying available `/dev/video*` indexes and reading frames. It starts full-screen; press **F** to toggle windowed mode.
+
+For other development machines, create a Python environment, install `requirements.txt`, and run `python scanner.py --self-test` or `python scanner.py --windowed`. Python 3.12 on Ubuntu 24.04 is the deployment target. A connected display is required for the OpenCV window.
+
+## Controls
+
+| Key / command | Action |
+| --- | --- |
+| **E** | Start enrollment only when exactly one face is visible. |
+| Type name, **Enter** | Choose an ASCII name (1–32 characters). |
+| **C** | Confirm the participant's consent and capture five live embeddings. |
+| **Esc** | Cancel enrollment, or exit from the main view. |
+| **Q** | Exit from the main view. |
+| **F** | Toggle full-screen. |
+| `./run.sh --list` | List enrolled names. |
+| `./run.sh --delete "Name"` | Delete a participant's embeddings. |
+| `./run.sh --delete-all` | Remove all enrolled embeddings. |
+| `./run.sh --camera 1` | Choose a specific camera index. |
+| `./run.sh --cpu` | Force CPU inference. |
+| `./run.sh --no-mirror` | Show the camera without mirror reversal. |
+
+Enrollment requires an operator to obtain consent before pressing **C**. Keep one face in the frame and hold still for roughly two seconds. The app stores five 128-value SFace embeddings, never images or video. Names and embeddings live only in `~/.local/share/cybersharks-face-scanner/enrollments.json` (or `%LOCALAPPDATA%` on Windows), outside the repository. On Linux the directory is mode 700 and the file is mode 600. Embeddings are biometric data: protect the device, limit access, and delete them after the demo. No enrollment is necessary to run the live scanner; unrecognized faces are shown as unknown.
+
+## Performance and compatibility
+
+Inference runs on 640×360 frames to keep the interface responsive. OpenCV DNN CUDA is selected only when the OpenCV build reports a CUDA-capable device; model creation or inference errors fall back to CPU. Most Ubuntu OpenCV packages are CPU builds, so **CPU is the expected reliable path**. `GPU` displays Jetson `tegrastats` GR3D utilization when available; `N/A` is shown otherwise. GPU utilization is separate from whether OpenCV inference is using CUDA. `CPU` is system-wide usage. The display reports live FPS and the selected inference backend.
+
+The SFace similarity threshold is 0.45. This deliberately favors fewer false matches, but real accuracy depends on camera, lighting, pose, and participants. Test with consenting volunteers before a public demo. Low lighting and small or occluded faces may be missed. This application is not anti-spoofing and has no liveness detection.
+
+## Checks and troubleshooting
+
+```bash
+./run.sh --self-test
+./run.sh --windowed --cpu
+./run.sh --camera 1
+```
+
+The self-test loads both bundled ONNX models and analyzes a blank frame on CPU. If no camera opens, check that the USB camera appears in `/dev/video*`, the user can access it, and no other app owns it. If the OpenCV window does not open, log into the Ubuntu desktop session and run from its terminal. If the camera feed is slow, use `--cpu` for a stable baseline and reduce other system load. Jetson camera, display, thermal, CUDA, and FPS behavior need physical-device validation; the development machine cannot establish those results.
+
+## Model provenance
+
+Models are pinned to OpenCV Zoo commit `48b10fa505aeb51fbd127fc60a5c660040e823b7` and checked against the Git LFS SHA-256 values when packaged:
+
+| Model | SHA-256 | License |
+| --- | --- | --- |
+| `face_detection_yunet_2023mar.onnx` | `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` | [MIT](models/LICENSE-YUNET) |
+| `face_recognition_sface_2021dec.onnx` | `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79` | [Apache-2.0](models/LICENSE-SFACE) |
+
+The application does not upload credentials, photos, or biometric data. `.gitignore` excludes local data and media; never override those exclusions when committing.
+
+## Verification performed before publication
+
+- Windows development machine, Python 3.14 / OpenCV 4.14: both pinned models loaded and YuNet processed a blank frame.
+- A temporary public OpenCV sample image produced one detected face; SFace generated a 128-value embedding, local enrollment matched the same face, and deletion removed the entry. The sample image was not committed.
+- A 1280×720 interface frame with recognized-face overlay was rendered and visually inspected.
+- `install.sh` and `run.sh` passed Bash syntax checking. Jetson's `apt` packages, USB webcam, display, `tegrastats`, CUDA fallback, and live FPS require physical testing on the target device.
